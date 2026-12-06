@@ -43,7 +43,9 @@ jobs:
           set -euo pipefail
           GODOT=$(cat /tmp/godot_path)
           mkdir -p build/ios
-          "$GODOT" --headless --path . --export-release "iOS" "$PWD/build/ios/SandTown.ipa" 2>&1 || true
+          "$GODOT" --headless --verbose --path . --export-release "iOS" "$PWD/build/ios/SandTown.ipa" 2>&1 | tee /tmp/export_verbose.log | grep -a -i -E 'error|warn|invalid|missing|team|certificate|provision|bundle|configuration|ios|preset|template' || true
+          echo "=== last 60 lines of full export log ==="
+          tail -60 /tmp/export_verbose.log
           echo "=== exported files ==="
           find build/ios -maxdepth 3 -type f | head -30
           echo "=== xcodeproj found ==="
