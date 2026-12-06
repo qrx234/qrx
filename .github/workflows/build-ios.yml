@@ -30,78 +30,80 @@ jobs:
           curl -fsSL -o /tmp/templates.tpz \
             "https://godot-releases.nbg1.your-objectstorage.com/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz"
           unzip -q /tmp/templates.tpz -d /tmp/templates
-          # macOS Godot 从 ~/Library/Application Support 读取模板（不是 Linux 的 .local/share）
           MAC_TPL="$HOME/Library/Application Support/Godot/export_templates/4.7.2.stable"
           mkdir -p "$MAC_TPL"
           cp /tmp/templates/templates/* "$MAC_TPL/"
           echo "Templates installed at: $MAC_TPL"
-          ls -lh "$MAC_TPL/" | head
-          echo "ios.zip check:"; ls -lh "$MAC_TPL/ios.zip"
+          ls -lh "$MAC_TPL/ios.zip"
 
       - name: Export Xcode project from Godot
         run: |
           set -euo pipefail
           GODOT=$(cat /tmp/godot_path)
-          mkdir -p build/ios
-          "$GODOT" --headless --path . --export-release "iOS" "$PWD/build/ios" 2>&1 | tee /tmp/export_verbose.log
-          echo "=== exported files ==="
-          find build/ios -maxdepth 3 -type f | head -30
-          echo "=== xcodeproj found ==="
-          find build/ios -maxdepth 2 -name "*.xcodeproj" -print
+          mkdir -p build
+          "$GODOT" --headless --path . --export-release "iOS" "$PWD/build/ios" 2>&1 | tee /tmp/export.log
+          echo "=== exported layout ==="
+          ls -la build | head -20
+          find build -maxdepth 2 -name "*.xcodeproj" -print
+
+      - name: Upload export log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-log
+          path: /tmp/export.log
+          retention-days: 5
 
       - name: Build with xcodebuild (unsigned)
         run: |
           set -euo pipefail
-          cd build/ios
+          cd build
           PROJ=$(find . -maxdepth 2 -name "*.xcodeproj" | head -1)
-          if [ -z "$PROJ" ]; then echo "NO XCODEPROJ FOUND"; exit 1; fi
+          if [ -z "$PROJ" ]; then echo "NO XCODEPROJ FOUND"; ls -la; exit 1; fi
           echo "Xcode project: $PROJ"
 
-          echo "=== available schemes ==="
+          echo "=== schemes ==="
           xcodebuild -project "$PROJ" -list 2>&1 | head -30
-
-          SCHEME=$(xcodebuild -project "$PROJ" -list 2>&1 | sed -n '/Schemes:/,$p' | grep -v 'Schemes:' | grep -v '^$' | head -1 | tr -d ' ')
+          SCHEME=$(xcodebuild -project "$PROJ" -list 2>&1 | sed -n '/Schemes:/,$p' | grep -v 'Schemes:' | grep -v '^$' | head -1 | tr -d ' \t')
+          [ -z "$SCHEME" ] && SCHEME=ios
           echo "Using scheme: $SCHEME"
 
           xcodebuild -project "$PROJ" \
             -scheme "$SCHEME" \
             -configuration Release \
             -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -derivedDataPath ./derived \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             ONLY_ACTIVE_ARCH=NO \
-            build 2>&1 | tail -50
+            build 2>&1 | tail -80
 
       - name: Assemble and sign IPA
         run: |
           set -euo pipefail
-          cd build/ios
-          APP=$(find ./derived/Build/Products -maxdepth 2 -name "*.app" -type d | head -1)
-          echo "App: $APP"
+          cd build
+          APP=$(find ./derived/Build/Products -maxdepth 3 -name "*.app" -type d | head -1)
           if [ -z "$APP" ]; then echo "NO APP FOUND"; find ./derived -name "*.app" | head; exit 1; fi
+          echo "App: $APP"
 
           rm -rf Payload && mkdir -p Payload
           cp -R "$APP" Payload/
+          APPNAME=$(basename "$APP" .app)
 
-          # ad-hoc 签名所有 Mach-O
           echo "=== signing Mach-O files ==="
-          find Payload -type f | while read f; do
+          find Payload -type f -perm -111 | while read -r f; do
             if file "$f" | grep -q "Mach-O"; then
               codesign -s - --force "$f" 2>/dev/null && echo "signed: $f" || echo "skip: $f"
             fi
           done
-          codesign -s - --force --deep Payload/*.app 2>/dev/null || true
+          codesign -s - --force --deep "Payload/$APPNAME.app" 2>/dev/null || true
+          codesign -dv --verbose=2 "Payload/$APPNAME.app" 2>&1 | head -8 || true
 
-          echo "=== verify ==="
-          codesign -dv --verbose=4 Payload/*.app 2>&1 | head -10 || true
-
-          rm -f SandTown-signed.ipa
-          zip -qry SandTown-signed.ipa Payload
-          echo "=== IPA ==="
-          ls -lh SandTown-signed.ipa
-          cp SandTown-signed.ipa ../../SandTown.ipa
+          rm -f "$GITHUB_WORKSPACE/SandTown.ipa"
+          zip -qry "$GITHUB_WORKSPACE/SandTown.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/SandTown.ipa"
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
