@@ -36,6 +36,21 @@ jobs:
           echo "Templates installed at: $MAC_TPL"
           ls -lh "$MAC_TPL/ios.zip"
 
+      - name: Fetch HQ models (CC0, Poly Haven)
+        run: |
+          set -euo pipefail
+          python3 tools/fetch_assets.py --jobs 12
+          du -sh models/hq
+          find models/hq -name "*.gltf" | wc -l
+
+      - name: Import assets with Godot
+        run: |
+          set -euo pipefail
+          GODOT=$(cat /tmp/godot_path)
+          "$GODOT" --headless --path . --import 2>&1 | tail -20
+          echo "=== imported textures ==="
+          du -sh .godot/imported 2>/dev/null || true
+
       - name: Export Xcode project from Godot
         run: |
           set -euo pipefail
