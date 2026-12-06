@@ -1,0 +1,108 @@
+name: Build SandTown iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Godot 4.7.2 + export templates
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/Godot"
+          echo "Downloading Godot macOS..."
+          curl -fsSL -o /tmp/godot.zip \
+            "https://godot-releases.nbg1.your-objectstorage.com/4.7.2-stable/Godot_v4.7.2-stable_macos.universal.zip"
+          unzip -q /tmp/godot.zip -d "$HOME/Godot"
+          GODOT=$(find "$HOME/Godot" -type f -name "Godot*" -perm -u+x | head -1)
+          echo "Godot: $GODOT"
+          echo "$GODOT" > /tmp/godot_path
+
+          echo "Downloading export templates (1.2 GB)..."
+          mkdir -p "$HOME/.local/share/godot/export_templates/4.7.2.stable"
+          curl -fsSL -o /tmp/templates.tpz \
+            "https://godot-releases.nbg1.your-objectstorage.com/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz"
+          unzip -q /tmp/templates.tpz -d /tmp/templates
+          cp /tmp/templates/templates/* "$HOME/.local/share/godot/export_templates/4.7.2.stable/"
+          echo "Templates installed:"
+          ls -lh "$HOME/.local/share/godot/export_templates/4.7.2.stable/" | head
+
+      - name: Export Xcode project from Godot
+        run: |
+          set -euo pipefail
+          GODOT=$(cat /tmp/godot_path)
+          mkdir -p build/ios
+          "$GODOT" --headless --path . --export-release "iOS" "$PWD/build/ios/SandTown.ipa" 2>&1 | tail -30
+          echo "=== exported files ==="
+          find build/ios -maxdepth 3 -type f | head -30
+          echo "=== xcodeproj found ==="
+          find build/ios -maxdepth 2 -name "*.xcodeproj" -print
+
+      - name: Build with xcodebuild (unsigned)
+        run: |
+          set -euo pipefail
+          cd build/ios
+          PROJ=$(find . -maxdepth 2 -name "*.xcodeproj" | head -1)
+          if [ -z "$PROJ" ]; then echo "NO XCODEPROJ FOUND"; exit 1; fi
+          echo "Xcode project: $PROJ"
+
+          echo "=== available schemes ==="
+          xcodebuild -project "$PROJ" -list 2>&1 | head -30
+
+          SCHEME=$(xcodebuild -project "$PROJ" -list 2>&1 | sed -n '/Schemes:/,$p' | grep -v 'Schemes:' | grep -v '^$' | head -1 | tr -d ' ')
+          echo "Using scheme: $SCHEME"
+
+          xcodebuild -project "$PROJ" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ./derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build 2>&1 | tail -50
+
+      - name: Assemble and sign IPA
+        run: |
+          set -euo pipefail
+          cd build/ios
+          APP=$(find ./derived/Build/Products -maxdepth 2 -name "*.app" -type d | head -1)
+          echo "App: $APP"
+          if [ -z "$APP" ]; then echo "NO APP FOUND"; find ./derived -name "*.app" | head; exit 1; fi
+
+          rm -rf Payload && mkdir -p Payload
+          cp -R "$APP" Payload/
+
+          # ad-hoc 签名所有 Mach-O
+          echo "=== signing Mach-O files ==="
+          find Payload -type f | while read f; do
+            if file "$f" | grep -q "Mach-O"; then
+              codesign -s - --force "$f" 2>/dev/null && echo "signed: $f" || echo "skip: $f"
+            fi
+          done
+          codesign -s - --force --deep Payload/*.app 2>/dev/null || true
+
+          echo "=== verify ==="
+          codesign -dv --verbose=4 Payload/*.app 2>&1 | head -10 || true
+
+          rm -f SandTown-signed.ipa
+          zip -qry SandTown-signed.ipa Payload
+          echo "=== IPA ==="
+          ls -lh SandTown-signed.ipa
+          cp SandTown-signed.ipa ../../SandTown.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SandTown-IPA
+          path: SandTown.ipa
+          retention-days: 90
