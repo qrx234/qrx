@@ -9,6 +9,7 @@ extends CharacterBody3D
 @export var weapons: Array[Weapon] = []
 
 var weapon: Weapon
+var weapon_anim: AnimationPlayer = null
 var weapon_index := 0
 
 var mouse_sensitivity = 700
@@ -32,7 +33,16 @@ var previously_floored := false
 
 var jumps_remaining: int
 
-var container_offset = Vector3(0.30, -0.26, -1.15)
+var container_offset = Vector3(0.0, 0.02, 0.0)
+
+# 视图动画：切枪 / 检视 / 挥刀 都累加在这里，不再直接改 container.position
+var view_anim_pos := Vector3.ZERO
+var view_anim_rot := Vector3.ZERO
+var sway := Vector3.ZERO
+var switching := false
+var inspecting := false
+var gyro_enabled := false
+var gyro_scale := 0.0
 
 var tween: Tween
 
@@ -74,6 +84,13 @@ func mobile_look(dx: float, dy: float, sens: float) -> void:
 	camera.rotation.x = rotation_target.x
 	rotation.y = rotation_target.y
 
+# 陀螺仪输入：dx 为绕竖直轴，dy 为俯仰（弧度）
+func mobile_gyro(dx: float, dy: float) -> void:
+	rotation_target.y -= dx
+	rotation_target.x = clamp(rotation_target.x - dy, deg_to_rad(-89), deg_to_rad(89))
+	camera.rotation.x = rotation_target.x
+	rotation.y = rotation_target.y
+
 func _process(delta):
 	# Handle functions
 	handle_controls(delta)
@@ -91,8 +108,10 @@ func _process(delta):
 	velocity = applied_velocity
 	move_and_slide()
 	
-	# Rotation 
-	container.position = lerp(container.position, container_offset - (basis.inverse() * applied_velocity / 30), delta * 10)
+	# 视角武器：基础位置 + 走路摆动 + 切枪/检视动画偏移
+	sway = sway.lerp(-(basis.inverse() * applied_velocity / 30.0), delta * 10.0)
+	container.position = container_offset + sway + view_anim_pos
+	container.rotation_degrees = view_anim_rot
 	
 	# Movement sound
 	
@@ -199,18 +218,25 @@ func action_jump():
 # Shooting
 
 func action_shoot():
+	if inspecting or switching:
+		return
 	if Input.is_action_pressed("shoot"):
 		if !blaster_cooldown.is_stopped(): return # Cooldown for shooting
 		
 		Audio.play(weapon.sound_shoot)
 		
-		# Set muzzle flash position, play animation
-		
-		muzzle.play("default")
-		
-		muzzle.rotation_degrees.z = randf_range(-45, 45)
-		muzzle.scale = Vector3.ONE * randf_range(0.40, 0.75)
-		muzzle.position = container.position - weapon.muzzle_position
+		if weapon.is_melee:
+			if weapon_anim == null or not weapon_anim.has_animation("Shoot"):
+				swing_melee()
+		elif weapon_anim != null and weapon_anim.has_animation("Shoot"):
+			weapon_anim.play("Shoot")
+		else:
+			# Set muzzle flash position, play animation
+			muzzle.play("default")
+			
+			muzzle.rotation_degrees.z = randf_range(-45, 45)
+			muzzle.scale = Vector3.ONE * randf_range(0.40, 0.75)
+			muzzle.position = container.position - weapon.muzzle_position
 		
 		blaster_cooldown.start(weapon.cooldown)
 		
@@ -256,20 +282,74 @@ func action_shoot():
 
 func action_weapon_toggle():
 	if Input.is_action_just_pressed("weapon_toggle"):
-		weapon_index = wrap(weapon_index + 1, 0, weapons.size())
-		initiate_change_weapon(weapon_index)
-		
-		Audio.play("sounds/weapon_change.ogg")
+		next_weapon()
 
-# Initiates the weapon changing animation (tween)
+func next_weapon():
+	if inspecting or switching:
+		return
+	Audio.play("sounds/weapon_change.ogg")
+	initiate_change_weapon(wrap(weapon_index + 1, 0, weapons.size()))
 
+# 切枪：CS 式两段动作 —— 向右下甩枪收起 → 换模型 → 抬起回正
 func initiate_change_weapon(index):
 	weapon_index = index
-	
-	tween = get_tree().create_tween()
-	tween.set_ease(Tween.EASE_OUT_IN)
-	tween.tween_property(container, "position", container_offset - Vector3(0, 1, 0), 0.1)
-	tween.tween_callback(change_weapon) # Changes the model
+	switching = true
+	inspecting = false
+
+	var t := create_tween()
+	t.set_parallel(true)
+	t.tween_property(self, "view_anim_pos", Vector3(0.10, -0.34, -0.06), 0.16) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	t.tween_property(self, "view_anim_rot", Vector3(-26, 0, 24), 0.16) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	t.chain().tween_callback(change_weapon)
+	t.chain()
+	t.tween_property(self, "view_anim_pos", Vector3.ZERO, 0.34) \
+		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	t.parallel()
+	t.tween_property(self, "view_anim_rot", Vector3.ZERO, 0.34) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.chain().tween_callback(func(): switching = false)
+
+# 检视武器：抬枪 → 绕枪身转一圈 → 落回
+func inspect_weapon():
+	if inspecting or switching:
+		return
+	inspecting = true
+	var t := create_tween()
+	t.set_parallel(true)
+	t.tween_property(self, "view_anim_pos", Vector3(-0.14, 0.10, 0.12), 0.32) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.tween_property(self, "view_anim_rot", Vector3(4, -28, -14), 0.32) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.chain()
+	t.tween_property(self, "view_anim_rot", Vector3(-2, 332, -8), 1.45) \
+		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	t.parallel()
+	t.tween_property(self, "view_anim_pos", Vector3(-0.16, 0.14, 0.16), 1.45) \
+		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	t.chain()
+	t.tween_property(self, "view_anim_rot", Vector3.ZERO, 0.42) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.parallel()
+	t.tween_property(self, "view_anim_pos", Vector3.ZERO, 0.42) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.chain().tween_callback(func(): inspecting = false)
+
+# 匕首挥砍
+func swing_melee():
+	var t := create_tween()
+	t.set_parallel(true)
+	t.tween_property(self, "view_anim_rot", Vector3(-16, 30, 44), 0.09) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	t.tween_property(self, "view_anim_pos", Vector3(0.14, -0.05, -0.12), 0.09) \
+		.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	t.chain()
+	t.tween_property(self, "view_anim_rot", Vector3.ZERO, 0.26) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	t.parallel()
+	t.tween_property(self, "view_anim_pos", Vector3.ZERO, 0.26) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 
 # Switches the weapon model (off-screen)
 
@@ -295,6 +375,17 @@ func change_weapon():
 	for child in weapon_model.find_children("*", "MeshInstance3D"):
 		child.layers = 2
 		
+	# 模型自带动画（Idle / Shoot / Unholster / Reload）
+	weapon_anim = weapon_model.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	if weapon_anim != null:
+		weapon_anim.animation_finished.connect(func(_n):
+			if is_instance_valid(weapon_anim) and weapon_anim.has_animation("Idle"):
+				weapon_anim.play("Idle"))
+		if weapon_anim.has_animation("Unholster"):
+			weapon_anim.play("Unholster")
+		elif weapon_anim.has_animation("Idle"):
+			weapon_anim.play("Idle")
+
 	# Set weapon data
 	
 	raycast.target_position = Vector3(0, 0, -1) * weapon.max_distance

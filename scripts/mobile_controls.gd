@@ -1,5 +1,5 @@
 extends CanvasLayer
-## 触屏控制层：左摇杆移动、右半屏拖拽转视角、动作按钮、键位可拖动自定义。
+## 触屏控制层：左摇杆移动、右半屏拖拽转视角、动作按钮、陀螺仪、键位可拖动自定义。
 ## 通过 Input.action_press/release 驱动原有玩家逻辑，不改键鼠玩法。
 
 const CFG := "user://touch_layout.cfg"
@@ -7,19 +7,20 @@ const CFG := "user://touch_layout.cfg"
 var player: Node = null
 
 # 可调参数（设置面板修改并持久化）
-var look_sens: float = 0.0042
 var stick_radius: float = 110.0
 var joystick_deadzone: float = 0.12
 
 # 归一化布局（相对视口 0..1）
-var layout: Dictionary = {
-	"stick": Vector2(0.16, 0.70),
-	"fire": Vector2(0.86, 0.66),
-	"jump": Vector2(0.63, 0.88),
-	"weapon": Vector2(0.44, 0.91),
+const DEFAULT_LAYOUT := {
+	"stick": Vector2(0.16, 0.72),
+	"fire": Vector2(0.86, 0.62),
+	"jump": Vector2(0.68, 0.88),
+	"weapon": Vector2(0.47, 0.90),
+	"inspect": Vector2(0.86, 0.89),
 	"settings": Vector2(0.95, 0.07),
 }
 
+var layout: Dictionary = DEFAULT_LAYOUT.duplicate()
 var editing: bool = false
 var _drag_key: String = ""
 
@@ -27,14 +28,14 @@ var _stick_finger: int = -1
 var _stick_center: Vector2 = Vector2.ZERO
 var _stick_vec: Vector2 = Vector2.ZERO
 var _look_finger: int = -1
-var _look_prev: Vector2 = Vector2.ZERO
+
 var _action_fingers: Dictionary = {}
 
 var _btn: Dictionary = {}
 var _stick_base: Panel
 var _stick_knob: Panel
-var _settings_panel: Control = null
 var _hint: Label
+var _gyro_smooth := Vector2.ZERO
 
 
 func _ready() -> void:
@@ -49,39 +50,44 @@ func _ready() -> void:
 
 
 func _build() -> void:
-	_stick_base = _round(Vector2(stick_radius * 2, stick_radius * 2), Color(1, 1, 1, 0.16))
-	add_child(_stick_base)
-	_stick_knob = _round(Vector2(stick_radius * 0.85, stick_radius * 0.85), Color(1, 1, 1, 0.45))
-	_stick_base.add_child(_stick_knob)
-	_stick_knob.position = Vector2(stick_radius * 0.575, stick_radius * 0.575)
 
-	_btn["fire"] = _action_btn("开火", Color(0.86, 0.22, 0.22, 0.62), Vector2(150, 150))
-	_btn["jump"] = _action_btn("跳", Color(0.20, 0.55, 0.92, 0.58), Vector2(96, 96))
-	_btn["weapon"] = _action_btn("换枪", Color(0.92, 0.72, 0.14, 0.58), Vector2(100, 100))
-	_btn["settings"] = _action_btn("≡", Color(0.10, 0.10, 0.10, 0.7), Vector2(72, 72))
+	_stick_base = _circle(Vector2(stick_radius * 2, stick_radius * 2), Color(0.05, 0.06, 0.09, 0.22))
+	add_child(_stick_base)
+	_stick_knob = _circle(Vector2(stick_radius * 0.82, stick_radius * 0.82), Color(1, 1, 1, 0.50))
+	_stick_base.add_child(_stick_knob)
+
+	_btn["fire"] = _action_btn("开火", Color(0.06, 0.07, 0.10, 0.34), Vector2(158, 158), 24)
+	_btn["jump"] = _action_btn("跳", Color(0.06, 0.07, 0.10, 0.30), Vector2(100, 100), 22)
+	_btn["weapon"] = _action_btn("换枪", Color(0.06, 0.07, 0.10, 0.30), Vector2(104, 104), 20)
+	_btn["inspect"] = _action_btn("检视", Color(0.06, 0.07, 0.10, 0.30), Vector2(96, 96), 20)
+	_btn["settings"] = _action_btn("⚙", Color(0.06, 0.07, 0.1, 0.55), Vector2(74, 74), 26)
 	for k in _btn.keys():
 		add_child(_btn[k])
 
-	_hint = Label.new()
-	_hint.position = Vector2(24, 18)
-	_hint.add_theme_font_size_override("font_size", 22)
+	_hint = UIKit.label("", 20, Color(1, 1, 1, 0.9))
+	_hint.theme = UIKit.theme()
+	_hint.position = Vector2(26, 22)
 	add_child(_hint)
 	_update_hint()
+	_place()
 
 
-func _round(size: Vector2, color: Color) -> Panel:
+func _circle(size: Vector2, color: Color) -> Panel:
 	var p := Panel.new()
 	p.custom_minimum_size = size
 	p.size = size
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = color
 	sb.set_corner_radius_all(int(min(size.x, size.y) / 2.0))
+	sb.border_color = Color(1, 1, 1, 0.34)
+	sb.set_border_width_all(2)
+	sb.anti_aliasing = true
 	p.add_theme_stylebox_override("panel", sb)
 	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return p
 
 
-func _action_btn(text: String, color: Color, size: Vector2) -> Button:
+func _action_btn(text: String, color: Color, size: Vector2, fs: int) -> Button:
 	var b := Button.new()
 	b.text = text
 	b.custom_minimum_size = size
@@ -89,8 +95,18 @@ func _action_btn(text: String, color: Color, size: Vector2) -> Button:
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = color
 	sb.set_corner_radius_all(int(min(size.x, size.y) / 2.0))
+	sb.border_color = Color(1, 1, 1, 0.46)
+	sb.set_border_width_all(2)
+	sb.anti_aliasing = true
 	b.add_theme_stylebox_override("normal", sb)
-	b.add_theme_font_size_override("font_size", 22)
+	var pressed := sb.duplicate() as StyleBoxFlat
+	pressed.bg_color = Color(color.r, color.g, color.b, min(1.0, color.a + 0.18))
+	b.add_theme_stylebox_override("pressed", pressed)
+	b.add_theme_stylebox_override("hover", sb)
+	b.theme = UIKit.theme()
+	b.add_theme_font_size_override("font_size", fs)
+	b.add_theme_font_override("font", UIKit.bold())
+	b.add_theme_color_override("font_color", Color(1, 1, 1, 0.96))
 	b.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return b
 
@@ -98,6 +114,7 @@ func _action_btn(text: String, color: Color, size: Vector2) -> Button:
 func _place() -> void:
 	var vp := get_viewport().get_visible_rect().size
 	_stick_base.position = layout["stick"] * vp - _stick_base.size * 0.5
+	_stick_knob.position = Vector2(stick_radius * 0.59, stick_radius * 0.59)
 	for k in _btn.keys():
 		_btn[k].position = layout[k] * vp - _btn[k].size * 0.5
 
@@ -107,11 +124,30 @@ func get_move_vector() -> Vector2:
 
 
 func _hit(node: Control, pos: Vector2) -> bool:
-	var r := Rect2(node.position, node.size)
-	return r.has_point(pos)
+	return Rect2(node.position, node.size).has_point(pos)
+
+
+func _process(delta: float) -> void:
+	# 陀螺仪：只有开启时生效，低通滤波 + 死区，避免手抖漂移
+	if player == null or not GameSettings.gyro_enabled:
+		return
+	if not player.has_method("mobile_gyro"):
+		return
+	var g: Vector3 = Input.get_gyroscope()
+	_gyro_smooth = _gyro_smooth.lerp(Vector2(g.y, g.x), min(1.0, delta * 14.0))
+	if abs(_gyro_smooth.x) < 0.035:
+		_gyro_smooth.x = 0.0
+	if abs(_gyro_smooth.y) < 0.035:
+		_gyro_smooth.y = 0.0
+	if _gyro_smooth == Vector2.ZERO:
+		return
+	var k: float = GameSettings.gyro_scale() * delta
+	player.mobile_gyro(_gyro_smooth.x * k, _gyro_smooth.y * k)
 
 
 func _input(e: InputEvent) -> void:
+	if SettingsPanel.any_open():
+		return
 	if e is InputEventScreenTouch:
 		if e.pressed:
 			_on_down(e.index, e.position)
@@ -122,9 +158,6 @@ func _input(e: InputEvent) -> void:
 
 
 func _on_down(idx: int, pos: Vector2) -> void:
-	if _settings_panel != null and _settings_panel.visible:
-		return
-
 	if editing:
 		for k in _btn.keys():
 			if _hit(_btn[k], pos):
@@ -135,7 +168,6 @@ func _on_down(idx: int, pos: Vector2) -> void:
 			return
 		return
 
-	var vp := get_viewport().get_visible_rect().size
 	if _hit(_btn["fire"], pos):
 		Input.action_press("shoot")
 		_action_fingers[idx] = "shoot"
@@ -145,14 +177,18 @@ func _on_down(idx: int, pos: Vector2) -> void:
 		_action_fingers[idx] = "jump"
 		return
 	if _hit(_btn["weapon"], pos):
-		Input.action_press("weapon_toggle")
-		_action_fingers[idx] = "weapon_toggle"
+		if player != null and player.has_method("action_weapon_toggle"):
+			player.next_weapon()
+		return
+	if _hit(_btn["inspect"], pos):
+		if player != null and player.has_method("inspect_weapon"):
+			player.inspect_weapon()
 		return
 	if _hit(_btn["settings"], pos):
-		open_settings()
+		_open_settings()
 		return
 
-	if pos.x < vp.x * 0.45 and _stick_finger == -1:
+	if pos.x < get_viewport().get_visible_rect().size.x * 0.45 and _stick_finger == -1:
 		_stick_finger = idx
 		_stick_center = pos
 		_stick_vec = Vector2.ZERO
@@ -160,7 +196,6 @@ func _on_down(idx: int, pos: Vector2) -> void:
 
 	if _look_finger == -1:
 		_look_finger = idx
-		_look_prev = pos
 
 
 func _on_drag(idx: int, pos: Vector2, rel: Vector2) -> void:
@@ -178,13 +213,12 @@ func _on_drag(idx: int, pos: Vector2, rel: Vector2) -> void:
 		_stick_vec = d / stick_radius
 		if _stick_vec.length() < joystick_deadzone:
 			_stick_vec = Vector2.ZERO
-		_stick_knob.position = d + Vector2(stick_radius * 0.575, stick_radius * 0.575)
+		_stick_knob.position = d + Vector2(stick_radius * 0.59, stick_radius * 0.59)
 		return
 
 	if idx == _look_finger:
 		if player != null and player.has_method("mobile_look"):
-			player.mobile_look(rel.x, rel.y, look_sens)
-		_look_prev = pos
+			player.mobile_look(rel.x, rel.y, GameSettings.look_sens())
 
 
 func _on_up(idx: int, pos: Vector2) -> void:
@@ -201,122 +235,25 @@ func _on_up(idx: int, pos: Vector2) -> void:
 	if idx == _stick_finger:
 		_stick_finger = -1
 		_stick_vec = Vector2.ZERO
-		_stick_knob.position = Vector2(stick_radius * 0.575, stick_radius * 0.575)
+		_stick_knob.position = Vector2(stick_radius * 0.59, stick_radius * 0.59)
 	if idx == _look_finger:
 		_look_finger = -1
 
 
 func _update_hint() -> void:
-	if editing:
-		_hint.text = "键位编辑：拖动按钮调整位置，点“保存布局”完成"
-	else:
-		_hint.text = ""
+	_hint.text = "拖动按钮调整位置，完成后点“返回游戏”" if editing else ""
 
 
-# ---------- 设置面板 ----------
-
-func open_settings() -> void:
-	if _settings_panel != null:
-		_settings_panel.show()
-		return
-	_settings_panel = Control.new()
-	_settings_panel.set_anchors_preset(Control.PRESET_FULL_RECT)
-	add_child(_settings_panel)
-	var dim := ColorRect.new()
-	dim.color = Color(0, 0, 0, 0.75)
-	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
-	_settings_panel.add_child(dim)
-
-	var box := VBoxContainer.new()
-	box.set_anchors_preset(Control.PRESET_CENTER)
-	box.custom_minimum_size = Vector2(560, 480)
-	box.position = (get_viewport().get_visible_rect().size - box.custom_minimum_size) * 0.5
-	_settings_panel.add_child(box)
-
-	var title := Label.new()
-	title.text = "设置"
-	title.add_theme_font_size_override("font_size", 36)
-	box.add_child(title)
-
-	box.add_child(_slider("视角灵敏度", 0.001, 0.012, look_sens, func(v): look_sens = v; save_cfg()))
-	box.add_child(_slider("摇杆半径", 70.0, 170.0, stick_radius, func(v): stick_radius = v; _rebuild_stick(); save_cfg()))
-
-	var edit_btn := Button.new()
-	edit_btn.text = "自定义键位（拖动按钮）"
-	edit_btn.pressed.connect(_toggle_edit)
-	box.add_child(edit_btn)
-
-	var reset_btn := Button.new()
-	reset_btn.text = "恢复默认键位"
-	reset_btn.pressed.connect(_reset_layout)
-	box.add_child(reset_btn)
-
-	var save_btn := Button.new()
-	save_btn.text = "保存并返回游戏"
-	save_btn.pressed.connect(close_settings)
-	box.add_child(save_btn)
-
-
-func _slider(label_text: String, mn: float, mx: float, val: float, cb: Callable) -> Control:
-	var wrap := VBoxContainer.new()
-	var lab := Label.new()
-	lab.text = label_text
-	wrap.add_child(lab)
-	var s := HSlider.new()
-	s.min_value = mn
-	s.max_value = mx
-	s.step = (mx - mn) / 100.0
-	s.value = val
-	s.custom_minimum_size = Vector2(500, 40)
-	s.value_changed.connect(cb)
-	wrap.add_child(s)
-	return wrap
-
-
-func _toggle_edit() -> void:
-	editing = not editing
-	_update_hint()
-	if not editing:
-		save_cfg()
-	close_settings()
-
-
-func _reset_layout() -> void:
-	layout = {
-		"stick": Vector2(0.16, 0.70),
-		"fire": Vector2(0.86, 0.66),
-		"jump": Vector2(0.63, 0.88),
-		"weapon": Vector2(0.44, 0.91),
-		"settings": Vector2(0.95, 0.07),
-	}
-	look_sens = 0.0042
-	stick_radius = 110.0
-	_rebuild_stick()
-	save_cfg()
-
-
-func _rebuild_stick() -> void:
-	if _stick_base == null:
-		return
-	_stick_base.queue_free()
-	_stick_base = _round(Vector2(stick_radius * 2, stick_radius * 2), Color(1, 1, 1, 0.16))
-	add_child(_stick_base)
-	_stick_knob = _round(Vector2(stick_radius * 0.85, stick_radius * 0.85), Color(1, 1, 1, 0.45))
-	_stick_base.add_child(_stick_knob)
-	_stick_knob.position = Vector2(stick_radius * 0.575, stick_radius * 0.575)
-	_place()
-
-
-func close_settings() -> void:
-	if _settings_panel != null:
-		_settings_panel.hide()
-	save_cfg()
+func _open_settings() -> void:
+	var p := SettingsPanel.open(get_parent())
+	p.request_layout_edit.connect(func():
+		editing = true
+		_update_hint())
 
 
 func save_cfg() -> void:
 	var c := ConfigFile.new()
 	c.set_value("layout", "positions", layout)
-	c.set_value("params", "look_sens", look_sens)
 	c.set_value("params", "stick_radius", stick_radius)
 	c.save(CFG)
 
@@ -324,6 +261,8 @@ func save_cfg() -> void:
 func load_cfg() -> void:
 	var c := ConfigFile.new()
 	if c.load(CFG) == OK:
-		layout = c.get_value("layout", "positions", layout)
-		look_sens = c.get_value("params", "look_sens", look_sens)
+		var saved: Dictionary = c.get_value("layout", "positions", {})
+		for k in DEFAULT_LAYOUT.keys():
+			if saved.has(k):
+				layout[k] = saved[k]
 		stick_radius = c.get_value("params", "stick_radius", stick_radius)
