@@ -32,7 +32,7 @@ var previously_floored := false
 
 var jumps_remaining: int
 
-var container_offset = Vector3(1.2, -1.1, -2.75)
+var container_offset = Vector3(0.30, -0.26, -1.15)
 
 var tween: Tween
 
@@ -288,6 +288,7 @@ func change_weapon():
 	
 	weapon_model.position = weapon.position
 	weapon_model.rotation_degrees = weapon.rotation
+	weapon_model.scale = Vector3.ONE * weapon.model_scale
 	
 	# Step 3. Set model to only render on layer 2 (the weapon camera)
 	

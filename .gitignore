@@ -19,3 +19,6 @@ mono_crash.*.json
 build/
 # https://github.com/godotengine/godot/issues/82270
 *~*.TMP
+
+# 构建时从 CDN 拉取的高精模型
+models/hq/

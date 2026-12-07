@@ -1,0 +1,21 @@
+[gd_resource type="Resource" script_class="Weapon" load_steps=4 format=3]
+
+[ext_resource type="Texture2D" path="res://sprites/crosshair.png" id="1_c"]
+[ext_resource type="PackedScene" path="res://models/hq/service_pistol/service_pistol.gltf" id="2_m"]
+[ext_resource type="Script" path="res://scripts/weapon.gd" id="3_s"]
+
+[resource]
+script = ExtResource("3_s")
+model = ExtResource("2_m")
+position = Vector3(-0.05, -0.02, 0.35)
+rotation = Vector3(0, 90, -3)
+model_scale = 1.0
+muzzle_position = Vector3(-0.1, -0.45, 1.55)
+cooldown = 0.18
+max_distance = 120
+damage = 26
+spread = 0.6
+shot_count = 1
+knockback = 30
+sound_shoot = "sounds/blaster.ogg"
+crosshair = ExtResource("1_c")
