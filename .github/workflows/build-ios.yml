@@ -1,9 +1,35 @@
-name: Build SandTown iOS IPA
+# 在 GitHub 的 macOS Runner 上把 Godot 工程导出为签名 IPA。
+# 项目：qrx234/qrx（沙镇突击 / Godot 4.6）
+#
+# 使用前请在仓库 Settings → Secrets and variables → Actions 中添加以下 Secret：
+#   IOS_CERT_BASE64        : .p12 证书的 base64 字符串（命令：base64 -i cert.p12 | tr -d '\n'）
+#   IOS_CERT_PASSWORD      : .p12 证书密码
+#   IOS_PROFILE_BASE64     : .mobileprovision 描述文件的 base64 字符串
+#   IOS_TEAM_ID            : Apple Developer Team ID（10 位，例如 ABCDE12345）
+# 可选 Secret：
+#   IOS_CODE_SIGN_IDENTITY : 签名身份全名，例如 Apple Distribution: XXX (ABCDE12345)
+#                            留空时自动从证书中读取第一个可用身份
+#   IOS_BUNDLE_ID          : 覆盖 export_presets.cfg 中的 Bundle ID（默认 com.sandtown.fps）
+
+name: Build iOS IPA (Godot 4.6)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, master]
+    inputs:
+      export_method:
+        description: 'IPA 导出 / 签名方式'
+        required: true
+        default: 'ad-hoc'
+        type: choice
+        options:
+          - ad-hoc
+          - app-store
+          - development
+
+env:
+  GODOT_VERSION: "4.6-stable"
+  APP_NAME: "Sandtown"
+  BUNDLE_ID: ${{ secrets.IOS_BUNDLE_ID || 'com.sandtown.fps' }}
 
 jobs:
   build:
@@ -14,115 +40,204 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Godot 4.7.2 + export templates
+      - name: 计算导出方式
+        id: method
         run: |
-          set -euo pipefail
-          mkdir -p "$HOME/Godot"
-          echo "Downloading Godot macOS..."
-          curl -fsSL -o /tmp/godot.zip \
-            "https://godot-releases.nbg1.your-objectstorage.com/4.7.2-stable/Godot_v4.7.2-stable_macos.universal.zip"
-          unzip -q /tmp/godot.zip -d "$HOME/Godot"
-          GODOT=$(find "$HOME/Godot" -type f -name "Godot*" -perm -u+x | head -1)
-          echo "Godot: $GODOT"
-          echo "$GODOT" > /tmp/godot_path
+          case "${{ inputs.export_method }}" in
+            app-store)
+              echo "code=0" >> "$GITHUB_OUTPUT"
+              echo "name=app-store" >> "$GITHUB_OUTPUT"
+              ;;
+            development)
+              echo "code=1" >> "$GITHUB_OUTPUT"
+              echo "name=development" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "code=2" >> "$GITHUB_OUTPUT"
+              echo "name=ad-hoc" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
-          echo "Downloading export templates (1.2 GB)..."
-          curl -fsSL -o /tmp/templates.tpz \
-            "https://godot-releases.nbg1.your-objectstorage.com/4.7.2-stable/Godot_v4.7.2-stable_export_templates.tpz"
-          unzip -q /tmp/templates.tpz -d /tmp/templates
-          MAC_TPL="$HOME/Library/Application Support/Godot/export_templates/4.7.2.stable"
-          mkdir -p "$MAC_TPL"
-          cp /tmp/templates/templates/* "$MAC_TPL/"
-          echo "Templates installed at: $MAC_TPL"
-          ls -lh "$MAC_TPL/ios.zip"
-
-      - name: Fetch HQ models (CC0, Poly Haven)
+      - name: 安装 Godot 4.6
         run: |
-          set -euo pipefail
-          python3 tools/fetch_assets.py --jobs 12
-          du -sh models/hq
-          find models/hq -name "*.gltf" | wc -l
+          set -e
+          curl -sSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q godot.zip
+          sudo rm -rf /Applications/Godot.app
+          sudo mv Godot.app /Applications/Godot.app
+          echo "/Applications/Godot.app/Contents/MacOS" >> "$GITHUB_PATH"
+          Godot --version
 
-      - name: Import assets with Godot
+      - name: 安装 iOS 导出模板
         run: |
-          set -euo pipefail
-          GODOT=$(cat /tmp/godot_path)
-          "$GODOT" --headless --path . --import 2>&1 | tail -20
-          echo "=== imported textures ==="
-          du -sh .godot/imported 2>/dev/null || true
+          set -e
+          TEMPLATE_DIR="$HOME/Library/Application Support/Godot/export_templates"
+          mkdir -p "$TEMPLATE_DIR"
+          curl -sSL -o tpl.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -q tpl.tpz -d tpl
+          rm -rf "$TEMPLATE_DIR/4.6.stable"
+          mv tpl/templates "$TEMPLATE_DIR/4.6.stable"
+          ls -la "$TEMPLATE_DIR"
 
-      - name: Export Xcode project from Godot
+      - name: 导入 Godot 工程
+        run: Godot --headless --path . --import
+
+      - name: 配置签名证书与描述文件
+        env:
+          CERT_BASE64: ${{ secrets.IOS_CERT_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
+          IDENTITY_SECRET: ${{ secrets.IOS_CODE_SIGN_IDENTITY }}
         run: |
-          set -euo pipefail
-          GODOT=$(cat /tmp/godot_path)
-          mkdir -p build
-          "$GODOT" --headless --path . --export-release "iOS" "$PWD/build/ios" 2>&1 | tee /tmp/export.log
-          echo "=== exported layout ==="
-          ls -la build | head -20
-          find build -maxdepth 2 -name "*.xcodeproj" -print
+          set -e
+          KEYCHAIN_PATH="$RUNNER_TEMP/ios-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -base64 32)"
 
-      - name: Upload export log
-        if: always()
+          echo "$CERT_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          echo "$PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$RUNNER_TEMP/cert.p12" -P "$CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
+
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          PROFILE_UUID="$(plutil -extract UUID raw -o - "$RUNNER_TEMP/profile.plist")"
+          PROFILE_NAME="$(plutil -extract Name raw -o - "$RUNNER_TEMP/profile.plist")"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp "$RUNNER_TEMP/profile.mobileprovision" "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+
+          if [ -n "$IDENTITY_SECRET" ]; then
+            IDENTITY="$IDENTITY_SECRET"
+          else
+            IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          if [ -z "$IDENTITY" ]; then
+            echo "未在钥匙串中找到可用的 codesigning 身份，请检查 IOS_CERT_BASE64 / IOS_CERT_PASSWORD"
+            exit 1
+          fi
+
+          echo "PROFILE_UUID=$PROFILE_UUID" >> "$GITHUB_ENV"
+          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+          echo "CODE_SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
+      - name: 写入 iOS 导出预设
+        env:
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          METHOD_CODE: ${{ steps.method.outputs.code }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+
+          path = "export_presets.cfg"
+          text = open(path, encoding="utf-8").read()
+
+          def set_key(key, value):
+              global text
+              escaped = value.replace('\\', '\\\\').replace('"', '\\"')
+              pat = re.compile(r'^(' + re.escape(key) + r'\s*=\s*)".*"\s*$', re.M)
+              repl = r'\1"' + escaped + '"'
+              if pat.search(text):
+                  text = pat.sub(repl, text, count=1)
+              else:
+                  marker = "[preset.1.options]\n"
+                  if marker not in text:
+                      raise SystemExit("找不到 iOS 预设配置段 [preset.1.options]")
+                  text = text.replace(marker, marker + key + '="' + value + '"\n', 1)
+
+          values = {
+              "application/app_store_team_id": os.environ["TEAM_ID"],
+              "application/code_sign_identity_debug": os.environ["CODE_SIGN_IDENTITY"],
+              "application/code_sign_identity_release": os.environ["CODE_SIGN_IDENTITY"],
+              "application/provisioning_profile_uuid_debug": os.environ["PROFILE_UUID"],
+              "application/provisioning_profile_uuid_release": os.environ["PROFILE_UUID"],
+              "application/provisioning_profile_specifier_debug": "",
+              "application/provisioning_profile_specifier_release": "",
+              "application/export_method_debug": os.environ["METHOD_CODE"],
+              "application/export_method_release": os.environ["METHOD_CODE"],
+              "application/bundle_identifier": os.environ["BUNDLE_ID"],
+          }
+          for k, v in values.items():
+              set_key(k, v)
+          open(path, "w", encoding="utf-8").write(text)
+          print("已更新 export_presets.cfg 的 iOS 签名配置")
+          PY
+
+      - name: 导出 Godot iOS Xcode 工程
+        run: |
+          set -e
+          mkdir -p build/ios
+          Godot --headless --path . --export-release "iOS" "build/ios/${APP_NAME}.ipa"
+          echo "=== 导出目录 ==="
+          find build/ios -maxdepth 2 -print | head -60
+
+      - name: xcodebuild 归档
+        env:
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+        run: |
+          set -e
+          PROJECT="$(find build/ios -maxdepth 1 -type d -name '*.xcodeproj' | head -1)"
+          if [ -z "$PROJECT" ]; then
+            echo "未找到导出的 .xcodeproj"
+            exit 1
+          fi
+          SCHEME="$(basename "$PROJECT" .xcodeproj)"
+          echo "PROJECT=$PROJECT  SCHEME=$SCHEME"
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/${APP_NAME}.xcarchive" archive \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" \
+            CODE_SIGN_IDENTITY="$CODE_SIGN_IDENTITY"
+
+      - name: 导出签名 IPA
+        env:
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          EXPORT_METHOD: ${{ steps.method.outputs.name }}
+        run: |
+          set -e
+          cat > "$RUNNER_TEMP/ExportOptions.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key>
+            <string>${EXPORT_METHOD}</string>
+            <key>teamID</key>
+            <string>${TEAM_ID}</string>
+            <key>signingStyle</key>
+            <string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict>
+              <key>${BUNDLE_ID}</key>
+              <string>${PROFILE_NAME}</string>
+            </dict>
+            <key>stripSwiftSymbols</key>
+            <true/>
+            <key>uploadSymbols</key>
+            <false/>
+          </dict>
+          </plist>
+          EOF
+          mkdir -p build/ios/output
+          xcodebuild -exportArchive \
+            -archivePath "$RUNNER_TEMP/${APP_NAME}.xcarchive" \
+            -exportPath build/ios/output \
+            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+          IPA="$(find build/ios/output -maxdepth 1 -name '*.ipa' | head -1)"
+          shasum -a 256 "$IPA" | tee "$IPA.sha256"
+          ls -lh build/ios/output
+
+      - name: 上传 IPA 构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: export-log
-          path: /tmp/export.log
-          retention-days: 5
-
-      - name: Build with xcodebuild (unsigned)
-        run: |
-          set -euo pipefail
-          cd build
-          PROJ=$(find . -maxdepth 2 -name "*.xcodeproj" | head -1)
-          if [ -z "$PROJ" ]; then echo "NO XCODEPROJ FOUND"; ls -la; exit 1; fi
-          echo "Xcode project: $PROJ"
-
-          echo "=== schemes ==="
-          xcodebuild -project "$PROJ" -list 2>&1 | head -30
-          SCHEME=$(xcodebuild -project "$PROJ" -list 2>&1 | sed -n '/Schemes:/,$p' | grep -v 'Schemes:' | grep -v '^$' | head -1 | tr -d ' \t')
-          [ -z "$SCHEME" ] && SCHEME=ios
-          echo "Using scheme: $SCHEME"
-
-          xcodebuild -project "$PROJ" \
-            -scheme "$SCHEME" \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination "generic/platform=iOS" \
-            -derivedDataPath ./derived \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            ONLY_ACTIVE_ARCH=NO \
-            build 2>&1 | tail -80
-
-      - name: Assemble and sign IPA
-        run: |
-          set -euo pipefail
-          cd build
-          APP=$(find ./derived/Build/Products -maxdepth 3 -name "*.app" -type d | head -1)
-          if [ -z "$APP" ]; then echo "NO APP FOUND"; find ./derived -name "*.app" | head; exit 1; fi
-          echo "App: $APP"
-
-          rm -rf Payload && mkdir -p Payload
-          cp -R "$APP" Payload/
-          APPNAME=$(basename "$APP" .app)
-
-          echo "=== signing Mach-O files ==="
-          find Payload -type f -perm -111 | while read -r f; do
-            if file "$f" | grep -q "Mach-O"; then
-              codesign -s - --force "$f" 2>/dev/null && echo "signed: $f" || echo "skip: $f"
-            fi
-          done
-          codesign -s - --force --deep "Payload/$APPNAME.app" 2>/dev/null || true
-          codesign -dv --verbose=2 "Payload/$APPNAME.app" 2>&1 | head -8 || true
-
-          rm -f "$GITHUB_WORKSPACE/SandTown.ipa"
-          zip -qry "$GITHUB_WORKSPACE/SandTown.ipa" Payload
-          ls -lh "$GITHUB_WORKSPACE/SandTown.ipa"
-
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: SandTown-IPA
-          path: SandTown.ipa
-          retention-days: 90
+          name: ${{ env.APP_NAME }}-ios-${{ inputs.export_method }}
+          if-no-files-found: error
+          path: |
+            build/ios/output/*.ipa
+            build/ios/output/*.sha256
+            build/ios/*.xcodeproj
+            build/ios/*.pck
