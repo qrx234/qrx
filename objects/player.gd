@@ -46,6 +46,11 @@ var gyro_scale := 0.0
 
 var tween: Tween
 
+# 瓦洛兰特式弹道：前几发精准，持续射击逐渐扩散，停火后恢复
+var shot_streak: int = 0
+var recoil_spread: float = 0.0
+var last_shot_time: float = -99.0
+
 signal health_updated
 
 @onready var camera = $Head/Camera
@@ -70,6 +75,10 @@ func _ready():
 	weapon = weapons[weapon_index] # Weapon must never be nil
 	initiate_change_weapon(weapon_index)
 
+	# 启动爆破模式（HUD + 爆能器 + 回合管理）
+	add_to_group("player")
+	BombMode.begin(self)
+
 # 由触控层调用，进入移动端模式
 func set_mobile(active: bool, controls: Node) -> void:
 	mobile_active = active
@@ -92,6 +101,11 @@ func mobile_gyro(dx: float, dy: float) -> void:
 	rotation.y = rotation_target.y
 
 func _process(delta):
+	# 停火 0.12s 后开始恢复弹道散布
+	if Time.get_ticks_msec() / 1000.0 - last_shot_time > 0.12:
+		recoil_spread = maxf(0.0, recoil_spread - delta * 1.8)
+		shot_streak = maxi(0, shot_streak - int(delta * 12.0))
+
 	# Handle functions
 	handle_controls(delta)
 	handle_gravity(delta)
@@ -240,11 +254,18 @@ func action_shoot():
 		
 		blaster_cooldown.start(weapon.cooldown)
 		
+		# 瓦洛兰弹道：前 4 发几乎无扩散，之后随连发数递增
+		shot_streak += 1
+		last_shot_time = Time.get_ticks_msec() / 1000.0
+		var streak_factor: float = clampf(float(shot_streak - 4) / 12.0, 0.0, 1.0)
+		recoil_spread = maxf(recoil_spread, weapon.spread * streak_factor * 9.0)
+		var effective_spread: float = weapon.spread * 0.15 + recoil_spread
+
 		# Shoot the weapon, amount based on shot count
 		
 		for n in weapon.shot_count:
-			raycast.target_position.x = randf_range(-weapon.spread, weapon.spread)
-			raycast.target_position.y = randf_range(-weapon.spread, weapon.spread)
+			raycast.target_position.x = randf_range(-effective_spread, effective_spread)
+			raycast.target_position.y = randf_range(-effective_spread, effective_spread)
 			
 			raycast.force_raycast_update()
 			
@@ -390,6 +411,14 @@ func change_weapon():
 	
 	raycast.target_position = Vector3(0, 0, -1) * weapon.max_distance
 	crosshair.texture = weapon.crosshair
+
+	# 通知爆破 HUD 当前武器名 + 已装备皮肤
+	if Engine.has_singleton("BombMode"):
+		var skin_cat := "幻影"
+		if weapon.is_melee:
+			skin_cat = "近战武器"
+		var skin_file := ValoData.equipped_skin(skin_cat)
+		BombMode.set_weapon(weapon.display_name, skin_file)
 
 func damage(amount):
 	health -= amount

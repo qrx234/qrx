@@ -5,6 +5,7 @@
 [ext_resource type="PackedScene" uid="uid://dd3oln1ucgqpd" path="res://models/blaster-repeater.glb" id="2_h64nv"]
 
 [resource]
+display_name = "冥驹 OPERATOR"
 script = ExtResource("1_l1atd")
 model = ExtResource("2_h64nv")
 rotation = Vector3(0, 180, 0)

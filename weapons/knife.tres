@@ -5,6 +5,7 @@
 [ext_resource type="Script" path="res://scripts/weapon.gd" id="3_s"]
 
 [resource]
+display_name = "剥皮小刀"
 script = ExtResource("3_s")
 model = ExtResource("2_m")
 position = Vector3(0.30, -0.28, -0.32)

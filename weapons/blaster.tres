@@ -5,6 +5,7 @@
 [ext_resource type="Script" uid="uid://dg01pkkc1c5vd" path="res://scripts/weapon.gd" id="2_107w7"]
 
 [resource]
+display_name = "鬼魅 GHOST"
 script = ExtResource("2_107w7")
 model = ExtResource("1_x0glg")
 rotation = Vector3(0, 180, 0)

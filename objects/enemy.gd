@@ -14,6 +14,7 @@ var destroyed := false
 # When ready, save the initial position
 
 func _ready():
+	add_to_group("enemies")
 	target_position = position
 
 
@@ -39,6 +40,10 @@ func damage(amount):
 
 func destroy():
 	Audio.play("sounds/enemy_destroy.ogg")
+
+	# 瓦洛兰特击杀反馈
+	if Engine.has_singleton("BombMode"):
+		BombMode.on_kill(false)
 
 	destroyed = true
 	queue_free()

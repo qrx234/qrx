@@ -17,6 +17,7 @@ const DEFAULT_LAYOUT := {
 	"jump": Vector2(0.68, 0.88),
 	"weapon": Vector2(0.47, 0.90),
 	"inspect": Vector2(0.86, 0.89),
+	"plant": Vector2(0.60, 0.72),
 	"settings": Vector2(0.95, 0.07),
 }
 
@@ -60,6 +61,7 @@ func _build() -> void:
 	_btn["jump"] = _action_btn("跳", Color(0.06, 0.07, 0.10, 0.30), Vector2(100, 100), 22)
 	_btn["weapon"] = _action_btn("换枪", Color(0.06, 0.07, 0.10, 0.30), Vector2(104, 104), 20)
 	_btn["inspect"] = _action_btn("检视", Color(0.06, 0.07, 0.10, 0.30), Vector2(96, 96), 20)
+	_btn["plant"] = _action_btn("下包", Color(0.45, 0.10, 0.14, 0.55), Vector2(100, 100), 20)
 	_btn["settings"] = _action_btn("⚙", Color(0.06, 0.07, 0.1, 0.55), Vector2(74, 74), 26)
 	for k in _btn.keys():
 		add_child(_btn[k])
@@ -183,6 +185,10 @@ func _on_down(idx: int, pos: Vector2) -> void:
 	if _hit(_btn["inspect"], pos):
 		if player != null and player.has_method("inspect_weapon"):
 			player.inspect_weapon()
+		return
+	if _hit(_btn["plant"], pos):
+		Input.action_press("plant")
+		_action_fingers[idx] = "plant"
 		return
 	if _hit(_btn["settings"], pos):
 		_open_settings()
