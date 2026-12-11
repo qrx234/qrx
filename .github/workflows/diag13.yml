@@ -1,0 +1,8 @@
+name: DIAG macos-13 probe
+on:
+  workflow_dispatch:
+jobs:
+  probe13:
+    runs-on: macos-13
+    steps:
+      - run: echo "MAC13 $(uname -m) $(sw_vers -productVersion)"
