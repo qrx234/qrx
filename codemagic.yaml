@@ -28,6 +28,7 @@ workflows:
       - name: 构建签名 IPA
         script: |
           set -e
+          trap 'echo "!!! 构建在第 $LINENO 行失败,退出码 $? !!!"' ERR
           echo "===== 安装 Godot 4.6 ====="
           curl -sSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
           unzip -q godot.zip
@@ -52,10 +53,14 @@ workflows:
           KP="$(openssl rand -base64 32)"
           echo "$IOS_CERT_BASE64" | base64 --decode > cert.p12
           echo "$IOS_PROFILE_BASE64" | base64 --decode > profile.mobileprovision
+          security unlock-keychain -p "" "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null || true
           security create-keychain -p "$KP" "$KC"
           security set-keychain-settings -lut 21600 "$KC"
           security unlock-keychain -p "$KP" "$KC"
-          security import cert.p12 -P "$IOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          echo "--- 导入 p12(含私钥) ---"
+          security import cert.p12 -P "$IOS_CERT_PASSWORD" -A -f pkcs12 -k "$KC"
+          echo "--- 钥匙串里的签名身份(必须非空且带私钥) ---"
+          security find-identity -v -p codesigning "$KC"
           security list-keychain -d user -s "$KC"
           security set-key-partition-list -S apple-tool:,apple: -s -k "$KP" "$KC" > /dev/null
           security cms -D -i profile.mobileprovision > profile.plist
@@ -68,6 +73,8 @@ workflows:
           else
             IDENTITY="$(security find-identity -v -p codesigning "$KC" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
           fi
+          [ -z "$IDENTITY" ] && { echo "致命错误:钥匙串里没有签名身份,私钥可能没导入"; exit 1; }
+          export CODE_SIGN_KEYCHAIN="$KC"
           echo "identity=$IDENTITY profile=$PROFILE_NAME"
 
           echo "===== 写入导出预设 ====="
