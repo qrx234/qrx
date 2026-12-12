@@ -14,7 +14,7 @@ workflows:
   godot-ios-ipa:
     name: 瓦洛兰特重制版 iOS IPA
     max_build_duration: 100
-    instance_type: mac_mini
+    instance_type: mac_mini_m2
     environment:
       vars:
         GODOT_VERSION: "4.6-stable"
