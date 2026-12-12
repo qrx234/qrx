@@ -8,7 +8,11 @@
 #        IOS_TEAM_ID            = Apple Team ID
 #        IOS_CODE_SIGN_IDENTITY = 签名身份全名（可留空自动读取）
 #        IOS_BUNDLE_ID          = wb.uniusc5832.tool6
-#   3. 选择下面的 workflow 启动构建，完成后在 Artifacts 下载 IPA
+#   3. GitHub Release 自动上传：在 Codemagic 该 App 的 Environment variables 里
+#      添加一个 Secret 变量 GITHUB_TOKEN = GitHub PAT(需 repo 写权限)。
+#      仓库是公开的,切勿把令牌明文写进本文件!构建后到
+#      https://github.com/qrx234/qrx/releases/tag/valo-ios-latest 下载 IPA。
+#   4. 选择下面的 workflow 启动构建，完成后在 Artifacts 下载 IPA
 
 workflows:
   godot-ios-ipa:
@@ -157,5 +161,27 @@ workflows:
           echo "===== 导出结果 ====="
           ls -lh build/ios/output
           shasum -a 256 build/ios/output/"${APP_NAME}".ipa || true
+
+          echo "===== 上传 IPA 到 GitHub Release ====="
+          RELEASE_TAG="valo-ios-latest"
+          IPA="build/ios/output/${APP_NAME}.ipa"
+          if [ -z "${GITHUB_TOKEN:-}" ]; then
+            echo "未配置 GITHUB_TOKEN,跳过 GitHub Release 上传(IPA 仍可在 Artifacts 下载)"
+          elif [ ! -f "$IPA" ]; then
+            echo "未找到 IPA,跳过上传"
+          else
+            export GH_TOKEN="$GITHUB_TOKEN"
+            if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+              gh release upload "$RELEASE_TAG" "$IPA" --clobber
+              echo "已更新 Release: $RELEASE_TAG"
+            else
+              gh release create "$RELEASE_TAG" "$IPA" \
+                --title "瓦洛兰特重制版 iOS (最新构建)" \
+                --notes "每次构建自动更新。下载 Sandtown.ipa 自行安装(ad-hoc 签名,绑定设备 UDID)。" \
+                --prerelease
+              echo "已创建 Release: $RELEASE_TAG"
+            fi
+            echo "下载页: https://github.com/qrx234/qrx/releases/tag/$RELEASE_TAG"
+          fi
     artifacts:
       - build/ios/output/*.ipa
