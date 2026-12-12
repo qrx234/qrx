@@ -120,12 +120,11 @@ workflows:
           echo "===== 修正部署目标 14.0 -> 15.0(适配 Xcode 27.2) ====="
           python3 - "$PROJECT/project.pbxproj" <<'PBX'
           import sys, re
-            path = sys.argv[1]
-            s = open(path, encoding="utf-8").read()
-            # 把所有 IPHONEOS_DEPLOYMENT_TARGET 的值强制设为 15.0(兼容 Xcode 27 最低 15.0)
-            s2, n = re.subn(r'(IPHONEOS_DEPLOYMENT_TARGET\s*=\s*)[0-9.]+', r'\g<1>15.0', s)
-            open(path, "w", encoding="utf-8").write(s2)
-            print(f"部署目标已修正 {n} 处 -> 15.0")
+          path = sys.argv[1]
+          s = open(path, encoding="utf-8").read()
+          s2, n = re.subn(r"(IPHONEOS_DEPLOYMENT_TARGET\s*=\s*)[0-9.]+", r"\g<1>15.0", s)
+          open(path, "w", encoding="utf-8").write(s2)
+          print("部署目标已修正 %d 处 -> 15.0" % n)
           PBX
           grep -m2 'IPHONEOS_DEPLOYMENT_TARGET' "$PROJECT/project.pbxproj"
 
