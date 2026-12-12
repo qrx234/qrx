@@ -102,7 +102,7 @@ workflows:
               ("application/provisioning_profile_specifier_release", "", True),
               ("application/export_method_debug", "1", False),
               ("application/export_method_release", "1", False),
-              ("application/export_project_only", "false", False),
+              ("application/export_project_only", "true", False),
               ("application/bundle_identifier", bundle, True),
           ]:
               setv(k, v, q)
@@ -110,9 +110,51 @@ workflows:
           print("export_presets.cfg updated")
           PY
 
-          echo "===== Godot 直接导出签名 IPA ====="
+          echo "===== Godot 生成 Xcode 工程(不自行构建) ====="
           mkdir -p build/ios/output
           Godot --headless --path . --export-release "iOS" "build/ios/output/${APP_NAME}.ipa"
+          PROJECT="$(find build/ios/output -maxdepth 1 -type d -name '*.xcodeproj' | head -1)"
+          [ -z "$PROJECT" ] && { echo "致命错误:未找到 xcodeproj"; exit 1; }
+          SCHEME="$(basename "$PROJECT" .xcodeproj)"
+
+          echo "===== 修正部署目标 14.0 -> 15.0(适配 Xcode 27.2) ====="
+          python3 - "$PROJECT/project.pbxproj" <<'PBX'
+          import sys, re
+            path = sys.argv[1]
+            s = open(path, encoding="utf-8").read()
+            # 把所有 IPHONEOS_DEPLOYMENT_TARGET 的值强制设为 15.0(兼容 Xcode 27 最低 15.0)
+            s2, n = re.subn(r'(IPHONEOS_DEPLOYMENT_TARGET\s*=\s*)[0-9.]+', r'\g<1>15.0', s)
+            open(path, "w", encoding="utf-8").write(s2)
+            print(f"部署目标已修正 {n} 处 -> 15.0")
+          PBX
+          grep -m2 'IPHONEOS_DEPLOYMENT_TARGET' "$PROJECT/project.pbxproj"
+
+          echo "===== xcodebuild 归档(私钥已正确导入) ====="
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$CM_BUILD_DIR/${APP_NAME}.xcarchive" archive \
+            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" CODE_SIGN_IDENTITY="$IDENTITY"
+
+          echo "===== 导出 ad-hoc 签名 IPA ====="
+          cat > ExportOptions.plist <<EOF2
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>ad-hoc</string>
+            <key>teamID</key><string>${IOS_TEAM_ID}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict><key>${IOS_BUNDLE_ID}</key><string>${PROFILE_NAME}</string></dict>
+            <key>stripSwiftSymbols</key><true/>
+            <key>uploadSymbols</key><false/>
+          </dict>
+          </plist>
+          EOF2
+          xcodebuild -exportArchive \
+            -archivePath "$CM_BUILD_DIR/${APP_NAME}.xcarchive" \
+            -exportPath build/ios/output -exportOptionsPlist ExportOptions.plist
           echo "===== 导出结果 ====="
           ls -lh build/ios/output
           shasum -a 256 build/ios/output/"${APP_NAME}".ipa || true
