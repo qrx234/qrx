@@ -102,42 +102,11 @@ workflows:
           print("export_presets.cfg updated")
           PY
 
-          echo "===== Godot 导出 Xcode 工程 ====="
-          mkdir -p build/ios
-          Godot --headless --path . --export-release "iOS" "build/ios/${APP_NAME}.ipa"
-          PROJECT="$(find build/ios -maxdepth 1 -type d -name '*.xcodeproj' | head -1)"
-          [ -z "$PROJECT" ] && { echo "未找到 xcodeproj"; exit 1; }
-          SCHEME="$(basename "$PROJECT" .xcodeproj)"
-
-          echo "===== xcodebuild 归档 ====="
-          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
-            -sdk iphoneos -destination 'generic/platform=iOS' \
-            -archivePath "$CM_BUILD_DIR/${APP_NAME}.xcarchive" archive \
-            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
-            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" CODE_SIGN_IDENTITY="$IDENTITY"
-
-          echo "===== 导出签名 IPA ====="
-          cat > ExportOptions.plist <<EOF
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-            <key>method</key><string>ad-hoc</string>
-            <key>teamID</key><string>${IOS_TEAM_ID}</string>
-            <key>signingStyle</key><string>manual</string>
-            <key>provisioningProfiles</key>
-            <dict><key>${IOS_BUNDLE_ID}</key><string>${PROFILE_NAME}</string></dict>
-            <key>stripSwiftSymbols</key><true/>
-            <key>uploadSymbols</key><false/>
-          </dict>
-          </plist>
-          EOF
+          echo "===== Godot 直接导出签名 IPA ====="
           mkdir -p build/ios/output
-          xcodebuild -exportArchive \
-            -archivePath "$CM_BUILD_DIR/${APP_NAME}.xcarchive" \
-            -exportPath build/ios/output -exportOptionsPlist ExportOptions.plist
-          echo "===== 完成 ====="
-          shasum -a 256 build/ios/output/*.ipa
+          Godot --headless --path . --export-release "iOS" "build/ios/output/${APP_NAME}.ipa"
+          echo "===== 导出结果 ====="
           ls -lh build/ios/output
+          shasum -a 256 build/ios/output/*.ipa
     artifacts:
       - build/ios/output/*.ipa
