@@ -23,35 +23,31 @@ func _ready() -> void:
 
 func _scan_maps() -> void:
 	maps.clear()
-	var dir := DirAccess.open(MAP_DIR)
-	if dir == null:
-		return
-	var names: Array[String] = []
-	for f in dir.get_files():
-		if f.ends_with("_splash.png"):
-			names.append(f.trim_suffix("_splash.png"))
-	names.sort()
-	for n in names:
+	# 用编译进来的清单（导出后 DirAccess 无法枚举打包目录）
+	for n in ValoManifest.MAP_NAMES:
 		var splash := "%s/%s_splash.png" % [MAP_DIR, n]
+		if not ResourceLoader.exists(splash):
+			continue
 		var icon := "%s/%s_icon.png" % [MAP_DIR, n]
-		if not FileAccess.file_exists(icon):
+		if not ResourceLoader.exists(icon):
 			icon = splash
 		maps.append({"name": n, "splash": splash, "icon": icon})
 
 
 func _scan_skins() -> void:
 	skins.clear()
-	var dir := DirAccess.open(SKIN_DIR)
-	if dir == null:
-		return
-	for f in dir.get_files():
+	# 用编译进来的清单（导出后 DirAccess 无法枚举打包目录）
+	for fname in ValoManifest.SKIN_FILES:
+		var f: String = String(fname)
 		if not f.ends_with(".png"):
 			continue
+		if not ResourceLoader.exists("%s/%s" % [SKIN_DIR, f]):
+			continue
 		# 文件名格式： 武器名__皮肤名.png
-		var parts := f.split("__", true, 1)
+		var parts: PackedStringArray = f.split("__", true, 1)
 		if parts.size() < 2:
 			continue
-		var weapon := parts[0]
+		var weapon: String = parts[0]
 		if not skins.has(weapon):
 			skins[weapon] = []
 		(skins[weapon] as Array).append(f)

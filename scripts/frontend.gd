@@ -55,6 +55,12 @@ func _build() -> void:
 	_root = Control.new()
 	_root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_layer.add_child(_root)
+	# 全局中文字体：让所有 Label/Button 正常显示中文
+	var cn_font := load("res://valo_assets/fonts/NotoSansSC.otf") as Font
+	if cn_font != null:
+		var theme := Theme.new()
+		theme.default_font = cn_font
+		_root.theme = theme
 
 	var bg := ColorRect.new()
 	bg.color = DARK
@@ -98,18 +104,20 @@ func _build_hero() -> void:
 	_root.add_child(_heroShadow)
 
 	_hero = TextureRect.new()
-	_hero.set_anchors_preset(Control.PRESET_CENTER)
 	var tex := _load_tex("res://valo_assets/agents/jett_full.png")
 	if tex == null:
 		tex = _load_tex("res://valo_assets/agents/full_捷风.png")
 	_hero.texture = tex
 	_hero.expand_mode = TextureRect.EXPAND_FIT_HEIGHT_PROPORTIONAL
 	_hero.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	_hero.size = Vector2(760, 690)
-	_hero.position = Vector2(-380, -350)
 	_hero.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hero.pivot_offset = Vector2(380, 345)
+	_hero.custom_minimum_size = Vector2(720, 660)
 	_root.add_child(_hero)
+	# anchor 固定在左上角(0,0)，实际居中位置由 _layout_hero() 按视口尺寸计算，
+	# 避免 Godot 锚点与 position 互相覆盖。
+	_hero.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_layout_hero()
+	_root.resized.connect(_layout_hero)
 
 	var plate := VBoxContainer.new()
 	plate.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
@@ -558,13 +566,28 @@ func _start_game() -> void:
 	ResourceLoader.load_threaded_request(MAIN_SCENE, "PackedScene", true)
 
 
+# 按视口尺寸把捷风立绘放到屏幕正中（偏右一点，给左侧信息面板留空间）
+func _layout_hero() -> void:
+	if _hero == null:
+		return
+	var vp: Vector2 = get_viewport().get_visible_rect().size
+	var h: float = clampf(vp.y * 0.92, 360, 900)
+	var w: float = h
+	_hero.size = Vector2(w, h)
+	var center_x: float = vp.x * 0.56
+	var center_y: float = vp.y * 0.50
+	_hero.position = Vector2(center_x - w / 2.0, center_y - h / 2.0)
+	_hero.pivot_offset = Vector2(w / 2.0, h / 2.0)
+
+
 func _process(delta: float) -> void:
 	_time += delta
 	_heroAngle = lerp(_heroAngle, _heroTarget, clampf(delta * 6, 0, 1))
 	_heroTarget = lerp(_heroTarget, 0.0, clampf(delta * 0.25, 0, 1))
 	_hero.scale.x = 1.0 - abs(_heroAngle) * 0.15
 	_hero.rotation = deg_to_rad(_heroAngle * 3.0)
-	_hero.position.x = -380 + _heroAngle * 60.0
+	var base_center_x: float = get_viewport().get_visible_rect().size.x * 0.56
+	_hero.position.x = base_center_x - _hero.size.x / 2.0 + _heroAngle * 60.0
 	_heroShadow.position.x = _heroAngle * 30.0
 
 	if not _busy:
@@ -611,6 +634,8 @@ func _icon_button(icon: String, pos: Vector2) -> Button:
 
 
 func _load_tex(path: String) -> Texture2D:
-	if not FileAccess.file_exists(path):
+	# 导出后 PNG 会变成 .ctex，FileAccess.file_exists 对源 png 会返回 false，
+	# 因此直接用 ResourceLoader.exists 判断，再 load。
+	if not ResourceLoader.exists(path):
 		return null
 	return load(path) as Texture2D
