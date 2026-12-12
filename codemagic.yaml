@@ -1,0 +1,138 @@
+# Codemagic 云 Mac 构建配置 —— 瓦洛兰特重制版 (Godot 4.6 → 签名 IPA)
+# 用法：
+#   1. 用 GitHub 登录 https://codemagic.io 并添加仓库 qrx234/qrx
+#   2. 在该 App 的 Environment variables 里添加以下 Secret：
+#        IOS_CERT_BASE64        = base64 -i cert.p12 | tr -d '\n'
+#        IOS_CERT_PASSWORD      = p12 密码
+#        IOS_PROFILE_BASE64     = base64 -i profile.mobileprovision | tr -d '\n'
+#        IOS_TEAM_ID            = Apple Team ID
+#        IOS_CODE_SIGN_IDENTITY = 签名身份全名（可留空自动读取）
+#        IOS_BUNDLE_ID          = wb.uniusc5832.tool6
+#   3. 选择下面的 workflow 启动构建，完成后在 Artifacts 下载 IPA
+
+workflows:
+  godot-ios-ipa:
+    name: 瓦洛兰特重制版 iOS IPA
+    max_build_duration: 100
+    instance_type: mac_mini_m2
+    environment:
+      vars:
+        GODOT_VERSION: "4.6-stable"
+        APP_NAME: "Sandtown"
+    scripts:
+      - name: 构建签名 IPA
+        script: |
+          set -e
+          echo "===== 安装 Godot 4.6 ====="
+          curl -sSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_macos.universal.zip"
+          unzip -q godot.zip
+          sudo rm -rf /Applications/Godot.app
+          sudo mv Godot.app /Applications/Godot.app
+          export PATH="/Applications/Godot.app/Contents/MacOS:$PATH"
+          Godot --version
+
+          echo "===== 安装 iOS 导出模板 ====="
+          TPL="$HOME/Library/Application Support/Godot/export_templates"
+          mkdir -p "$TPL"
+          curl -sSL -o tpl.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -q tpl.tpz -d tplx
+          rm -rf "$TPL/4.6.stable"
+          mv tplx/templates "$TPL/4.6.stable"
+
+          echo "===== 导入工程 ====="
+          Godot --headless --path . --import
+
+          echo "===== 配置签名证书 ====="
+          KC="$CM_BUILD_DIR/ios-signing.keychain-db"
+          KP="$(openssl rand -base64 32)"
+          echo "$IOS_CERT_BASE64" | base64 --decode > cert.p12
+          echo "$IOS_PROFILE_BASE64" | base64 --decode > profile.mobileprovision
+          security create-keychain -p "$KP" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$KP" "$KC"
+          security import cert.p12 -P "$IOS_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security list-keychain -d user -s "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KP" "$KC" > /dev/null
+          security cms -D -i profile.mobileprovision > profile.plist
+          PROFILE_UUID="$(plutil -extract UUID raw -o - profile.plist)"
+          PROFILE_NAME="$(plutil -extract Name raw -o - profile.plist)"
+          mkdir -p "$HOME/Library/MobileDevice/Provisioning Profiles"
+          cp profile.mobileprovision "$HOME/Library/MobileDevice/Provisioning Profiles/$PROFILE_UUID.mobileprovision"
+          if [ -n "$IOS_CODE_SIGN_IDENTITY" ]; then
+            IDENTITY="$IOS_CODE_SIGN_IDENTITY"
+          else
+            IDENTITY="$(security find-identity -v -p codesigning "$KC" | head -1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          echo "identity=$IDENTITY profile=$PROFILE_NAME"
+
+          echo "===== 写入导出预设 ====="
+          python3 - "$PROFILE_UUID" "$PROFILE_NAME" "$IDENTITY" "$IOS_TEAM_ID" "$IOS_BUNDLE_ID" <<'PY'
+          import sys, re
+          uuid, name, identity, team, bundle = sys.argv[1:6]
+          path = "export_presets.cfg"
+          text = open(path, encoding="utf-8").read()
+          def setv(key, val, quoted=True):
+              global text
+              r = '"' + val.replace('\\','\\\\').replace('"','\\"') + '"' if quoted else val
+              p = re.compile(r'^(\s*' + re.escape(key) + r'\s*=\s*)(?:"[^"]*"|[^\s#]+)?\s*$', re.M)
+              if p.search(text):
+                  text = p.sub(lambda m: m.group(1) + r, text, count=1)
+              else:
+                  marker = "[preset.1.options]\n"
+                  text = text.replace(marker, marker + key + "=" + r + "\n", 1)
+          for k, v, q in [
+              ("application/app_store_team_id", team, True),
+              ("application/code_sign_identity_debug", identity, True),
+              ("application/code_sign_identity_release", identity, True),
+              ("application/provisioning_profile_uuid_debug", uuid, True),
+              ("application/provisioning_profile_uuid_release", uuid, True),
+              ("application/provisioning_profile_specifier_debug", "", True),
+              ("application/provisioning_profile_specifier_release", "", True),
+              ("application/export_method_debug", "1", False),
+              ("application/export_method_release", "1", False),
+              ("application/bundle_identifier", bundle, True),
+          ]:
+              setv(k, v, q)
+          open(path, "w", encoding="utf-8").write(text)
+          print("export_presets.cfg updated")
+          PY
+
+          echo "===== Godot 导出 Xcode 工程 ====="
+          mkdir -p build/ios
+          Godot --headless --path . --export-release "iOS" "build/ios/${APP_NAME}.ipa"
+          PROJECT="$(find build/ios -maxdepth 1 -type d -name '*.xcodeproj' | head -1)"
+          [ -z "$PROJECT" ] && { echo "未找到 xcodeproj"; exit 1; }
+          SCHEME="$(basename "$PROJECT" .xcodeproj)"
+
+          echo "===== xcodebuild 归档 ====="
+          xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$CM_BUILD_DIR/${APP_NAME}.xcarchive" archive \
+            CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$IOS_TEAM_ID" \
+            PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME" CODE_SIGN_IDENTITY="$IDENTITY"
+
+          echo "===== 导出签名 IPA ====="
+          cat > ExportOptions.plist <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>development</string>
+            <key>teamID</key><string>${IOS_TEAM_ID}</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key>
+            <dict><key>${IOS_BUNDLE_ID}</key><string>${PROFILE_NAME}</string></dict>
+            <key>stripSwiftSymbols</key><true/>
+            <key>uploadSymbols</key><false/>
+          </dict>
+          </plist>
+          EOF
+          mkdir -p build/ios/output
+          xcodebuild -exportArchive \
+            -archivePath "$CM_BUILD_DIR/${APP_NAME}.xcarchive" \
+            -exportPath build/ios/output -exportOptionsPlist ExportOptions.plist
+          echo "===== 完成 ====="
+          shasum -a 256 build/ios/output/*.ipa
+          ls -lh build/ios/output
+    artifacts:
+      - build/ios/output/*.ipa
